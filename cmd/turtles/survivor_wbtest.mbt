@@ -829,7 +829,7 @@ async test "legacy effective imports receive quickcheck and produce real witness
     write_index_module(dir)
     let manifest =
       #|// 日本語 😀 keeps parser offsets honest
-      #|import { "moonbitlang/core/json" }
+      #|import { "moonbitlang/core/json" } for "test"
       #|options("import": [{"path": "moonbitlang/core/math", "alias": "m"}])
     let source = "pub fn changed(x : Double) -> Double { @m.sin(x) + 1.0 }\n"
     @fs.write_file(path_join(dir, "moon.pkg"), manifest)
@@ -1050,9 +1050,12 @@ async test "conflicting mixed aliases cannot turn effectful local calls into pur
         witness_eligible(index, index.pkgs["."].fns["changed"])
         is Some(EffectsUnknown),
       )
+      // Moon 0.1.20261126+ rejects mixing modern `import` and legacy
+      // `options("import": ...)` in the same scope (`duplicate field 'import'`),
+      // while turtles continues to fail closed on purity (`EffectsUnknown`).
       assert_true(
         run_moon_command(dir, ["check"], 60000, None, target=Some("native"))
-        is CommandSuccess,
+        is CommandFailure,
       )
     }
   })

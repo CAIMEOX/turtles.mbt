@@ -1,3 +1,12 @@
+----
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/async@0.22.11",
+  "moonbitlang/async@0.22.11/fs",
+}
+----
+
 ///|
 /// Validates the report produced by
 /// `turtles --dir fixtures/boundary --operators boundary`.
@@ -8,12 +17,6 @@
 /// never check the threshold, and `<= -> <` / `>= -> >` are killed because
 /// they do. A run that generated comparison mutants instead, dropped a row,
 /// or misclassified one fails here.
-import {
-  "moonbitlang/core/env",
-  "moonbitlang/core/json",
-  "moonbitlang/async@0.22.4",
-  "moonbitlang/async@0.22.4/fs",
-}
 
 ///|
 /// The four boundary edits, paired with the verdict the fixture's tests must

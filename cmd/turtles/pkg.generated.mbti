@@ -1,0 +1,126 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/turtles/cmd/turtles"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+type AmplifyEdits
+
+type AmplifyVisitor
+
+type AstCandidateVisitor
+
+#derive(Eq)
+type CommandResult
+
+type Config
+
+type DiffByteRange
+
+type DiffGitMetadata
+
+type DiffGitPaths
+
+type DiffHunk
+
+type DiffInputs
+
+type DiffNewLine
+
+type DiffSection
+
+type DiffSelection
+
+type DiffSourceLine
+
+type FnBodyVisitor
+
+type FnInfo
+
+type FnParamInfo
+
+#derive(@json.ToJson)
+type JsonDiffSelection
+
+#derive(@debug.Debug, @json.ToJson)
+type JsonKillCounts
+
+#derive(@json.ToJson)
+type JsonMutation
+
+#derive(@json.ToJson)
+type JsonReport
+
+#derive(@json.ToJson)
+type JsonSelection
+
+#derive(@json.ToJson)
+type JsonSkippedFile
+
+#derive(@json.ToJson)
+type JsonSummary
+
+#derive(@debug.Debug, @json.ToJson)
+type JsonVisibilitySummary
+
+#derive(@debug.Debug, @json.ToJson)
+type Kill
+
+type ManifestFile
+
+type ModuleIndex
+
+type MoonPlan
+
+#derive(Eq, @debug.Debug)
+type MutantVisibility
+
+#derive(Eq)
+type Mutation
+
+type MutationResult
+
+type OpSpec
+
+#derive(Eq)
+type OperatorGroup
+
+#derive(Eq)
+type Outcome
+
+type PendingLine
+
+type PkgIndex
+
+type PlanBuilder
+
+type PriorReport
+
+type ProjectConfig
+
+type SkippedBlock
+
+type SkippedFile
+
+#derive(Eq, @debug.Debug, @json.ToJson)
+type TestKind
+
+type TestPlan
+
+#derive(Eq)
+type WitnessSkip
+
+type WitnessVerdict
+
+type WorkspaceManifest
+
+// Type aliases
+
+// Traits

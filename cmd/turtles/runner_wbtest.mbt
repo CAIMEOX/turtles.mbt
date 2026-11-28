@@ -105,6 +105,13 @@ test "Darwin process-group supervisor preserves child exit status" {
       ),
       7,
     )
+    assert_eq(
+      turtles_darwin_supervise(
+        3000,
+        encode_supervisor_argv(["/bin/sh", "-c", "exit 255"]),
+      ),
+      255,
+    )
   }
 }
 
@@ -148,7 +155,7 @@ async test "external cancellation terminates the owned moon process tree" {
         #|version = "0.1.0"
         #|
         #|import {
-        #|  "moonbitlang/async@0.22.4",
+        #|  "moonbitlang/async@0.22.11",
         #|}
         #|
       ),

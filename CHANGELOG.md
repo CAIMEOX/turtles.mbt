@@ -6,7 +6,11 @@
 
 ### Changed
 
+- Update `moonbitlang/async` to `0.22.11` and `moonbitlang/x` to `0.5.9` across the root module, fixtures, white-box tests, and standalone `.mbtx` validators; migrate `.mbtx` scripts to `----` frontmatter imports, deprecated `@sys.exit` calls to `@env.exit` (dropping `moonbitlang/x/sys`), and `Buffer::write_bytes` calls to `Buffer::write_bytesview` via `moon fix` for Moon `0.1.20261126` (`moonc v1.0.0-rc1`).
+
 ### Fixed
+
+- Decode child exit status in the Darwin process-group supervisor (`cmd/turtles/darwin_process.c`) from `waitpid` (`WIFEXITED`/`WEXITSTATUS`/`WIFSIGNALED`/`WTERMSIG`) rather than macOS `waitid`'s unmasked `si_status`, preventing `invalid supervisor result` when `moon` exits with `-1` (`255`).
 
 ### Deprecated
 
