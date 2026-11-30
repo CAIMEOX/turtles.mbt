@@ -284,3 +284,102 @@ async test "schemata matches per-mutant classification with UNVIABLE, short-circ
     assert_true(saw_survived)
   })
 }
+
+///|
+test "hover signature parser handles single object, batch array, and Add-without-Sub classification" {
+  // Single-loc JSON object shape.
+  let single =
+    #|{"range":"3:5-3:6","contents":["```moonbit\nfn Add::add(self : String, other : String) -> String\n```","doc"]}
+  let single_map = parse_hover_signatures(single, ["lib.mbt:3:5"])
+  inspect(
+    single_map.get("lib.mbt:3:5").unwrap_or(""),
+    content="fn Add::add(self : String, other : String) -> String",
+  )
+  // Batch JSON array shape with an error entry mixed in.
+  let batch =
+    #|[{"loc":"a.mbt:1:5","result":{"range":"1:5-1:6","contents":["```moonbit\n(self : Array[Int], other : Array[Int]) -> Array[Int]\n```"]}},{"loc":"a.mbt:2:5","error":"not found"},{"loc":"a.mbt:3:5","result":{"range":"3:5-3:6","contents":["```moonbit\n(self : Bytes, other : Bytes) -> Bytes\n```"]}},{"loc":"a.mbt:4:5","result":{"range":"4:5-4:6","contents":["```moonbit\nfn Add::add(self : Int, other : Int) -> Int\n```"]}}]
+  let batch_map = parse_hover_signatures(batch, [
+    "a.mbt:1:5", "a.mbt:2:5", "a.mbt:3:5", "a.mbt:4:5",
+  ])
+  assert_true(hover_add_without_sub(single_map["lib.mbt:3:5"]))
+  assert_true(hover_add_without_sub(batch_map["a.mbt:1:5"]))
+  assert_true(!batch_map.contains("a.mbt:2:5"))
+  assert_true(hover_add_without_sub(batch_map["a.mbt:3:5"]))
+  assert_true(!hover_add_without_sub(batch_map["a.mbt:4:5"]))
+  assert_true(
+    !hover_add_without_sub("fn Add::add(self : Vec2, other : Vec2) -> Vec2"),
+  )
+}
+
+///|
+async test "hover_prune_unviable statically prunes String, Bytes, Array, and Unicode + while keeping Int +" {
+  let temp = @fs.tmpdir(prefix="turtles-hover-prune-")
+  @async.with_task_group(group => {
+    group.add_defer(() => @fs.rmdir(temp, recursive=true))
+    let mod_dir = path_join(temp, "mod")
+    @fs.mkdir(mod_dir, recursive=true)
+    @fs.write_file(
+      path_join(mod_dir, "moon.mod"),
+      "name = \"test/hover_prune\"\nversion = \"0.1.0\"\n",
+    )
+    @fs.write_file(path_join(mod_dir, "moon.pkg"), "")
+    @fs.write_file(
+      path_join(mod_dir, "lib.mbt"),
+      (
+        #|///|
+        #|pub fn s(a : String, b : String) -> String {
+        #|  a + b
+        #|}
+        #|
+        #|///|
+        #|pub fn u(a : String) -> String {
+        #|  "你好" + a
+        #|}
+        #|
+        #|///|
+        #|pub fn arr(a : Array[Int], b : Array[Int]) -> Array[Int] {
+        #|  a + b
+        #|}
+        #|
+        #|///|
+        #|pub fn bs(a : Bytes, b : Bytes) -> Bytes {
+        #|  a + b
+        #|}
+        #|
+        #|///|
+        #|pub fn num(a : Int, b : Int) -> Int {
+        #|  a + b
+        #|}
+        #|
+      ),
+    )
+    let mutations = discover_mutations(
+      mod_dir,
+      None,
+      default_project_config(),
+      [],
+      [],
+    )
+    inspect(mutations.length(), content="5")
+    assert_true(
+      run_moon_command(mod_dir, ["check"], 60000, None, target=Some("native"))
+      is CommandSuccess,
+    )
+    let pruned = hover_prune_unviable(
+      mod_dir,
+      mutations,
+      Array::make(mutations.length(), None),
+      60000,
+      None,
+      target=Some("native"),
+    )
+    // First 4 (`String`, Unicode `String`, `Array[Int]`, `Bytes`) are pruned;
+    // the 5th (`Int + Int`) stays unpruned.
+    inspect(pruned.length(), content="4")
+    assert_true(pruned.contains(0))
+    assert_true(pruned.contains(1))
+    assert_true(pruned.contains(2))
+    assert_true(pruned.contains(3))
+    assert_true(!pruned.contains(4))
+  })
+}

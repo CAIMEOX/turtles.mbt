@@ -847,6 +847,7 @@ async fn run_mutations(
   pbt_amplify~ : Int32? = None,
   output_dir~ : String = "",
   schemata~ : Bool = true,
+  hover_prune~ : Bool = true,
   diff_snapshots~ : Map[String, Bytes]? = None,
   expected_files~ : Map[String, String]? = None,
 ) -> (
@@ -999,6 +1000,7 @@ async fn run_mutations(
       let total = active_mutations.length()
       let slots : Array[MutationResult?] = Array::make(total, None)
       let completed = Ref(0)
+      let schemata_reuse = active_reuse.copy()
       for i in 0..<total {
         match active_reuse[i] {
           Some(result) => {
@@ -1011,11 +1013,47 @@ async fn run_mutations(
           None => ()
         }
       }
+      if hover_prune {
+        let pruned = hover_prune_unviable(
+          baseline,
+          active_mutations,
+          schemata_reuse,
+          check_timeout_ms,
+          timeout_command,
+          target~,
+        )
+        if !pruned.is_empty() {
+          println(
+            "Hover: pruned \{pruned.length()} statically UNVIABLE mutant(s)",
+          )
+          for i in 0..<total {
+            if pruned.contains(i) {
+              let result : MutationResult = {
+                mutation: active_mutations[i],
+                outcome: Unviable,
+                duration_ms: 0L,
+                reused: false,
+                packages: None,
+                kills: None,
+                witness: None,
+                witness_skipped: None,
+                amplified: None,
+              }
+              slots[i] = Some(result)
+              schemata_reuse[i] = Some(result)
+              completed.val = completed.val + 1
+              println(
+                "[\{completed.val}/\{total}] UNVIABLE \{describe_mutation(active_mutations[i])}",
+              )
+            }
+          }
+        }
+      }
       let schemata_plan = prepare_schemata(
         temp,
         reference,
         active_mutations,
-        active_reuse,
+        schemata_reuse,
         check_timeout_ms,
         test_timeout_ms,
         timeout_command,
