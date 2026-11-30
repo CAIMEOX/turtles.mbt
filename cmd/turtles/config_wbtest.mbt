@@ -171,6 +171,12 @@ test "parse_args defaults" {
   inspect(config.list, content="false")
   inspect(config.file_filter.unwrap_or("none"), content="none")
   inspect(config.json_report.unwrap_or("none"), content="none")
+  inspect(config.schemata, content="true")
+  inspect(parse_args(["turtles", "--no-schemata"]).schemata, content="false")
+  inspect(
+    parse_args(["turtles", "--no-schemata", "--schemata"]).schemata,
+    content="true",
+  )
 }
 
 ///|

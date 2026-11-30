@@ -22,6 +22,8 @@ type CommandResult
 
 type Config
 
+type ControlFlowDetector
+
 type DiffByteRange
 
 type DiffGitMetadata
@@ -45,6 +47,8 @@ type FnBodyVisitor
 type FnInfo
 
 type FnParamInfo
+
+type IsExprDetector
 
 #derive(@json.ToJson)
 type JsonDiffSelection
@@ -104,6 +108,24 @@ type PlanBuilder
 type PriorReport
 
 type ProjectConfig
+
+type RewriteNode
+
+type RewriteNodeKind
+
+type SchemataCollectVisitor
+
+type SchemataEmitter
+
+type SchemataEntry
+
+type SchemataFileState
+
+type SchemataPkgRuntime
+
+type SchemataPlan
+
+type SchemataRewriteResult
 
 type SkippedBlock
 

@@ -218,11 +218,58 @@ static void close_if_valid(HANDLE handle) {
     CloseHandle(handle);
 }
 
+static LPWSTR build_environment_with_override(LPCWSTR extra_pair) {
+  if (!extra_pair || extra_pair[0] == L'\0')
+    return NULL;
+  LPCWSTR eq = wcschr(extra_pair, L'=');
+  if (!eq || eq == extra_pair)
+    return NULL;
+  SIZE_T key_len = (SIZE_T)(eq - extra_pair);
+  SIZE_T extra_len = wcslen(extra_pair);
+  LPWCH current = GetEnvironmentStringsW();
+  if (!current)
+    return NULL;
+
+  SIZE_T total = 0;
+  for (LPCWSTR entry = current; *entry != L'\0'; entry += wcslen(entry) + 1) {
+    SIZE_T len = wcslen(entry);
+    if (len > key_len && entry[key_len] == L'=' &&
+        _wcsnicmp(entry, extra_pair, key_len) == 0) {
+      continue;
+    }
+    total += len + 1;
+  }
+  total += extra_len + 2;
+
+  LPWSTR block = (LPWSTR)HeapAlloc(
+    GetProcessHeap(), HEAP_ZERO_MEMORY, total * sizeof(WCHAR));
+  if (!block) {
+    FreeEnvironmentStringsW(current);
+    return NULL;
+  }
+  LPWSTR cursor = block;
+  for (LPCWSTR entry = current; *entry != L'\0'; entry += wcslen(entry) + 1) {
+    SIZE_T len = wcslen(entry);
+    if (len > key_len && entry[key_len] == L'=' &&
+        _wcsnicmp(entry, extra_pair, key_len) == 0) {
+      continue;
+    }
+    memcpy(cursor, entry, (len + 1) * sizeof(WCHAR));
+    cursor += len + 1;
+  }
+  memcpy(cursor, extra_pair, (extra_len + 1) * sizeof(WCHAR));
+  cursor += extra_len + 1;
+  *cursor = L'\0';
+  FreeEnvironmentStringsW(current);
+  return block;
+}
+
 MOONBIT_FFI_EXPORT
 void *turtles_windows_spawn_scoped_process(
   moonbit_string_t command_line,
   moonbit_string_t working_directory,
-  moonbit_string_t output_path
+  moonbit_string_t output_path,
+  moonbit_string_t extra_env_pair
 ) {
   HANDLE job = NULL;
   HANDLE output = INVALID_HANDLE_VALUE;
@@ -233,6 +280,7 @@ void *turtles_windows_spawn_scoped_process(
   PROCESS_INFORMATION process_info;
   STARTUPINFOEXW startup;
   LPWSTR mutable_command_line = NULL;
+  LPWSTR env_block = NULL;
   HANDLE inherited_handles[2] = { NULL, NULL };
   turtles_windows_process *result = NULL;
   DWORD error = ERROR_SUCCESS;
@@ -327,6 +375,16 @@ void *turtles_windows_spawn_scoped_process(
   startup.StartupInfo.hStdError = output;
   startup.lpAttributeList = attributes;
 
+  if (extra_env_pair && extra_env_pair[0] != L'\0') {
+    env_block = build_environment_with_override((LPCWSTR)extra_env_pair);
+    if (!env_block) {
+      error = GetLastError();
+      if (error == ERROR_SUCCESS)
+        error = ERROR_NOT_ENOUGH_MEMORY;
+      goto fail;
+    }
+  }
+
   if (!CreateProcessW(
         NULL,
         mutable_command_line,
@@ -335,7 +393,7 @@ void *turtles_windows_spawn_scoped_process(
         TRUE,
         CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT |
           CREATE_UNICODE_ENVIRONMENT,
-        NULL,
+        env_block,
         (LPWSTR)working_directory,
         &startup.StartupInfo,
         &process_info)) {
@@ -396,6 +454,8 @@ cleanup:
     HeapFree(GetProcessHeap(), 0, attributes);
   }
   free(mutable_command_line);
+  if (env_block)
+    HeapFree(GetProcessHeap(), 0, env_block);
   close_if_valid(job);
   return result;
 }

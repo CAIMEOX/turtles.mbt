@@ -126,6 +126,7 @@ async fn run_moon_command(
   timeout_ms : Int32,
   timeout_command : String?,
   target~ : String? = None,
+  extra_env~ : Map[String, String] = Map([]),
 ) -> CommandResult {
   let command_args = moon_args(args, target)
   // Nested moon output must not reach our own stdout: when turtles runs
@@ -149,6 +150,7 @@ async fn run_moon_command(
         timeout_executable,
         wrapped,
         cwd=root,
+        extra_env~,
         stdout=output,
         stderr=output,
       )
@@ -187,6 +189,7 @@ async fn run_moon_command(
         executable,
         supervisor_args,
         cwd=root,
+        extra_env~,
         stdout=output,
         stderr=output,
         cancel_handler=@process.graceful_cancel(timeout=1000),
@@ -200,6 +203,7 @@ async fn run_moon_command(
       "moon",
       command_args,
       cwd=root,
+      extra_env~,
       stdout=output,
       stderr=output,
       cancel_handler=@process.hard_cancel(),
@@ -219,11 +223,12 @@ priv type WindowsProcess
 
 ///|
 #cfg(platform="windows")
-#borrow(command_line, working_directory, output_path)
+#borrow(command_line, working_directory, output_path, extra_env_pair)
 extern "C" fn windows_spawn_scoped_process(
   command_line : String,
   working_directory : String,
   output_path : String,
+  extra_env_pair : String,
 ) -> WindowsProcess = "turtles_windows_spawn_scoped_process"
 
 ///|
@@ -420,12 +425,18 @@ async fn run_moon_command(
   timeout_ms : Int32,
   _timeout_command : String?,
   target~ : String? = None,
+  extra_env~ : Map[String, String] = Map([]),
 ) -> CommandResult {
   let command_args = moon_args(args, target)
+  let extra_env_pair = match extra_env.get(schemata_env_var) {
+    Some(value) => "\{schemata_env_var}=\{value}"
+    None => ""
+  }
   let process = windows_spawn_scoped_process(
     windows_moon_command_line(command_args),
     root,
     root + "-moon-output.log",
+    extra_env_pair,
   )
   if windows_process_is_null(process) {
     fail(windows_error("starting moon.exe in a scoped Windows job"))
@@ -835,6 +846,7 @@ async fn run_mutations(
   pbt_witness~ : Bool = false,
   pbt_amplify~ : Int32? = None,
   output_dir~ : String = "",
+  schemata~ : Bool = true,
   diff_snapshots~ : Map[String, Bytes]? = None,
   expected_files~ : Map[String, String]? = None,
 ) -> (
@@ -977,9 +989,83 @@ async fn run_mutations(
         target~,
       )
     }
-    let results = run_mutation_pool(
-      temp, reference, active_mutations, jobs, active_reuse, classify,
-    )
+    let mut unreused_count = 0
+    for i in 0..<active_mutations.length() {
+      if active_reuse[i] is None {
+        unreused_count = unreused_count + 1
+      }
+    }
+    let results = if schemata && unreused_count >= 2 {
+      let total = active_mutations.length()
+      let slots : Array[MutationResult?] = Array::make(total, None)
+      let completed = Ref(0)
+      for i in 0..<total {
+        match active_reuse[i] {
+          Some(result) => {
+            slots[i] = Some(result)
+            completed.val = completed.val + 1
+            println(
+              "[\{completed.val}/\{total}] REUSED \{describe_mutation(active_mutations[i])}",
+            )
+          }
+          None => ()
+        }
+      }
+      let schemata_plan = prepare_schemata(
+        temp,
+        reference,
+        active_mutations,
+        active_reuse,
+        check_timeout_ms,
+        test_timeout_ms,
+        timeout_command,
+        target~,
+      )
+      let all_fallbacks = schemata_plan.fallback_indices.copy()
+      if !schemata_plan.ready.is_empty() {
+        println(
+          "Schemata: \{schemata_plan.ready.length()} mutant(s) packed, \{schemata_plan.fallback_indices.length()} fallback",
+        )
+        let retry_indices = run_schemata_pool(
+          temp,
+          schemata_plan,
+          total,
+          jobs,
+          test_timeout_ms,
+          plan,
+          timeout_command,
+          target~,
+          slots,
+          completed,
+        )
+        for idx in retry_indices {
+          all_fallbacks.push(idx)
+        }
+      }
+      if !all_fallbacks.is_empty() {
+        all_fallbacks.sort()
+        let fb_muts : Array[Mutation] = []
+        let fb_reuse : Array[MutationResult?] = []
+        for idx in all_fallbacks {
+          fb_muts.push(active_mutations[idx])
+          fb_reuse.push(None)
+        }
+        let fb_results = run_mutation_pool(
+          temp, reference, fb_muts, jobs, fb_reuse, classify,
+        )
+        for pos in 0..<all_fallbacks.length() {
+          slots[all_fallbacks[pos]] = Some(fb_results[pos])
+        }
+      }
+      force_rmdir(schemata_plan.schemata_ref) catch {
+        _ => ()
+      }
+      slots.map(slot => slot.unwrap())
+    } else {
+      run_mutation_pool(
+        temp, reference, active_mutations, jobs, active_reuse, classify,
+      )
+    }
     // Survivor analyses run after classification, in the issue's fixed
     // order: amplify first (it can still kill), witness and suggestions
     // see only the final survivors. Everything goes through `moon_args`

@@ -346,6 +346,7 @@ async fn execute_with_config(config : Config) -> Int32 {
     pbt_witness=config.pbt_witness,
     pbt_amplify=config.pbt_amplify,
     output_dir~,
+    schemata=config.schemata,
     diff_snapshots=snapshots,
     expected_files=if diff_metadata is Some(_) { Some(files) } else { None },
   )
