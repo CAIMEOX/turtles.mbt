@@ -814,7 +814,7 @@ static void turtles_darwin_dispatch_supervisor(void) {
   if (argc < 5 || argc > TURTLES_DARWIN_MAX_ARGC ||
       process_argv[2] == NULL || process_argv[3] == NULL ||
       process_argv[4] == NULL || strcmp(process_argv[3], "--") != 0 ||
-      strcmp(process_argv[4], "moon") != 0) {
+      process_argv[4][0] == '\0') {
     turtles_darwin_internal_mode_error("invalid supervisor arguments");
   }
 

@@ -22,8 +22,6 @@ type CommandResult
 
 type Config
 
-type ControlFlowDetector
-
 type DiffByteRange
 
 type DiffGitMetadata
@@ -41,6 +39,10 @@ type DiffSection
 type DiffSelection
 
 type DiffSourceLine
+
+type DirectTestCommand
+
+type DirectTestPlan
 
 type FnBodyVisitor
 

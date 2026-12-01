@@ -52,9 +52,6 @@ test "rewrite_file_schemata handles infix, condition, literal, unary, body, and 
     }
     assert_true(found_line)
   }
-  // Short-circuit `&&` with nested mutated RHS must use a lazy thunk so RHS is
-  // never eagerly evaluated before LHS.
-  assert_true(result.rewritten.contains("() => ("))
 }
 
 ///|
@@ -166,7 +163,7 @@ async test "ensure_env_import adds aliased import and reuses existing env import
 }
 
 ///|
-async test "schemata matches per-mutant classification with UNVIABLE, short-circuit, const, and if-is" {
+async test "schemata matches per-mutant classification for nested and invalid edits" {
   let temp = @fs.tmpdir(prefix="turtles-schemata-e2e-")
   @async.with_task_group(group => {
     group.add_defer(() => @fs.rmdir(temp, recursive=true))
@@ -210,6 +207,31 @@ async test "schemata matches per-mutant classification with UNVIABLE, short-circ
         #|  a < b
         #|}
         #|
+        #|///|
+        #|pub fn or_chain(a : Bool, b : Bool, c : Bool) -> Bool {
+        #|  a || b || c
+        #|}
+        #|
+        #|///|
+        #|pub fn and_chain(a : Bool, b : Bool, c : Bool) -> Bool {
+        #|  a && b && c
+        #|}
+        #|
+        #|///|
+        #|pub fn operand_order() -> Int {
+        #|  let calls : Array[Int] = []
+        #|  fn left() -> Int {
+        #|    calls.push(10)
+        #|    0
+        #|  }
+        #|  fn right() -> Int {
+        #|    calls.push(20)
+        #|    2
+        #|  }
+        #|  let value = left() + (right() + 1)
+        #|  if value == 3 { 10 } else { calls[0] }
+        #|}
+        #|
       ),
     )
     @fs.write_file(
@@ -231,6 +253,17 @@ async test "schemata matches per-mutant classification with UNVIABLE, short-circ
         #|test "maybe_inc" {
         #|  inspect(@schemata_e2e.maybe_inc(Some(4)), content="7")
         #|  inspect(@schemata_e2e.maybe_inc(None), content="0")
+        #|}
+        #|
+        #|///|
+        #|test "boolean precedence" {
+        #|  assert_true(@schemata_e2e.or_chain(false, false, true))
+        #|  assert_false(@schemata_e2e.and_chain(false, false, true))
+        #|}
+        #|
+        #|///|
+        #|test "operand order" {
+        #|  assert_eq(@schemata_e2e.operand_order(), 10)
         #|}
         #|
       ),
@@ -286,6 +319,46 @@ async test "schemata matches per-mutant classification with UNVIABLE, short-circ
 }
 
 ///|
+async test "schemata keeps a bare flag condition in the compiled batch" {
+  let temp = @fs.tmpdir(prefix="turtles-schemata-flag-")
+  @async.with_task_group(group => {
+    group.add_defer(() => @fs.rmdir(temp, recursive=true))
+    let reference = path_join(temp, "reference")
+    @fs.mkdir(reference, recursive=true)
+    @fs.write_file(
+      path_join(reference, "moon.mod"),
+      "name = \"test/flag_probe\"\n",
+    )
+    @fs.write_file(path_join(reference, "moon.pkg"), "")
+    let source =
+      #|///|
+      #|pub fn choose(flag : Bool) -> Int {
+      #|  if flag { 1 } else { 2 }
+      #|}
+      #|
+    @fs.write_file(path_join(reference, "lib.mbt"), source)
+    @fs.write_file(
+      path_join(reference, "lib_test.mbt"),
+      "///|\ntest { assert_eq(@flag_probe.choose(false), 2) }\n",
+    )
+    let mutations = scan_source("lib.mbt", source, default_project_config())
+    assert_eq(mutations.length(), 2)
+    let plan = prepare_schemata(
+      temp,
+      reference,
+      mutations,
+      [None, None],
+      60000,
+      60000,
+      probe_group_timeout(temp),
+      target=Some("native"),
+    )
+    assert_eq(plan.ready.length(), mutations.length())
+    assert_true(plan.fallback_indices.is_empty())
+  })
+}
+
+///|
 test "hover signature parser handles single object, batch array, and Add-without-Sub classification" {
   // Single-loc JSON object shape.
   let single =
@@ -295,6 +368,7 @@ test "hover signature parser handles single object, batch array, and Add-without
     single_map.get("lib.mbt:3:5").unwrap_or(""),
     content="fn Add::add(self : String, other : String) -> String",
   )
+  assert_true(parse_hover_signatures(single, ["lib.mbt:3:6"]).is_empty())
   // Batch JSON array shape with an error entry mixed in.
   let batch =
     #|[{"loc":"a.mbt:1:5","result":{"range":"1:5-1:6","contents":["```moonbit\n(self : Array[Int], other : Array[Int]) -> Array[Int]\n```"]}},{"loc":"a.mbt:2:5","error":"not found"},{"loc":"a.mbt:3:5","result":{"range":"3:5-3:6","contents":["```moonbit\n(self : Bytes, other : Bytes) -> Bytes\n```"]}},{"loc":"a.mbt:4:5","result":{"range":"4:5-4:6","contents":["```moonbit\nfn Add::add(self : Int, other : Int) -> Int\n```"]}}]
@@ -302,7 +376,7 @@ test "hover signature parser handles single object, batch array, and Add-without
     "a.mbt:1:5", "a.mbt:2:5", "a.mbt:3:5", "a.mbt:4:5",
   ])
   assert_true(hover_add_without_sub(single_map["lib.mbt:3:5"]))
-  assert_true(hover_add_without_sub(batch_map["a.mbt:1:5"]))
+  assert_true(!hover_add_without_sub(batch_map["a.mbt:1:5"]))
   assert_true(!batch_map.contains("a.mbt:2:5"))
   assert_true(hover_add_without_sub(batch_map["a.mbt:3:5"]))
   assert_true(!hover_add_without_sub(batch_map["a.mbt:4:5"]))
@@ -312,7 +386,7 @@ test "hover signature parser handles single object, batch array, and Add-without
 }
 
 ///|
-async test "hover_prune_unviable statically prunes String, Bytes, Array, and Unicode + while keeping Int +" {
+async test "hover prunes String and Bytes while keeping Int and unresolved Array types" {
   let temp = @fs.tmpdir(prefix="turtles-hover-prune-")
   @async.with_task_group(group => {
     group.add_defer(() => @fs.rmdir(temp, recursive=true))
@@ -373,13 +447,67 @@ async test "hover_prune_unviable statically prunes String, Bytes, Array, and Uni
       None,
       target=Some("native"),
     )
-    // First 4 (`String`, Unicode `String`, `Array[Int]`, `Bytes`) are pruned;
-    // the 5th (`Int + Int`) stays unpruned.
-    inspect(pruned.length(), content="4")
+    inspect(pruned.length(), content="3")
     assert_true(pruned.contains(0))
     assert_true(pruned.contains(1))
-    assert_true(pruned.contains(2))
+    assert_true(!pruned.contains(2))
     assert_true(pruned.contains(3))
     assert_true(!pruned.contains(4))
+  })
+}
+
+///|
+async test "hover keeps a compilable subtraction on a local Array type" {
+  let root = @fs.tmpdir(prefix="turtles-hover-array-")
+  @async.with_task_group(group => {
+    group.add_defer(() => @fs.rmdir(root, recursive=true))
+    @fs.write_file(path_join(root, "moon.mod"), "name = \"test/hover_array\"\n")
+    @fs.write_file(path_join(root, "moon.pkg"), "")
+    let file = path_join(root, "lib.mbt")
+    let source =
+      #|///|
+      #|priv struct Array[T] { item : T }
+      #|
+      #|///|
+      #|impl Add for Array[Int] with add(self, _other) { self }
+      #|
+      #|///|
+      #|impl Sub for Array[Int] with sub(_self, other) { other }
+      #|
+      #|///|
+      #|pub fn get() -> Int {
+      #|  let a : Array[Int] = { item: 5 }
+      #|  let b : Array[Int] = { item: 2 }
+      #|  (a + b).item
+      #|}
+      #|
+    @fs.write_file(file, source)
+    let mutations = scan_source("lib.mbt", source, default_project_config())
+    assert_eq(mutations.length(), 1)
+    let timeout_command = probe_group_timeout(root)
+    let check = () => {
+      let status = run_moon_command(
+        root,
+        ["check"],
+        60000,
+        timeout_command,
+        target=Some("native"),
+      )
+      guard status is CommandSuccess else {
+        fail(read_moon_output(root).unwrap_or("moon check failed"))
+      }
+    }
+    check()
+    let pruned = hover_prune_unviable(
+      root,
+      mutations,
+      [None],
+      60000,
+      timeout_command,
+      target=Some("native"),
+    )
+    assert_true(pruned.is_empty())
+    @fs.write_file(file, apply_mutation(source, mutations[0]))
+    check()
   })
 }

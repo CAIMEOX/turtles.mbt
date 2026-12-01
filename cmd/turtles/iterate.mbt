@@ -40,10 +40,22 @@ fn outcome_from_name(name : String) -> Outcome? {
 }
 
 ///|
-/// Read a completed schema-4 report for --iterate. Older or partial reports yield
-/// None rather than failing the run — reuse is an optimization, never
-/// required for correctness.
-async fn load_prior_report(path : String) -> PriorReport? {
+/// The settings that select which engine may produce a verdict.
+fn configured_mutation_engine(schemata : Bool) -> String {
+  if schemata {
+    "schemata:hover=\{hover_prune_enabled()},direct=\{direct_runner_enabled()}"
+  } else {
+    "per-mutant"
+  }
+}
+
+///|
+/// Reuse only a complete report from the same engine configuration.
+/// A report without an engine key may predate schemata correctness fixes.
+async fn load_prior_report(
+  path : String,
+  mutation_engine~ : String = "per-mutant",
+) -> PriorReport? {
   let text = @fs.read_file(path).text() catch { _ => return None }
   let json = @json.parse(text) catch { _ => return None }
   guard json is Object(top) else { return None }
@@ -53,6 +65,7 @@ async fn load_prior_report(path : String) -> PriorReport? {
   }
   guard schema == 4 &&
     json_field_string(top, "execution") == Some("completed") &&
+    json_field_string(top, "mutation_engine") == Some(mutation_engine) &&
     prior_selection_complete(top) else {
     return None
   }

@@ -120,28 +120,27 @@ fn darwin_supervisor_result(
 
 ///|
 #cfg(not(platform="windows"))
-async fn run_moon_command(
+async fn run_supervised_command(
   root : String,
-  args : Array[String],
+  executable : String,
+  command_args : Array[String],
   timeout_ms : Int32,
   timeout_command : String?,
-  target~ : String? = None,
   extra_env~ : Map[String, String] = Map([]),
 ) -> CommandResult {
-  let command_args = moon_args(args, target)
-  // Nested moon output must not reach our own stdout: when turtles runs
+  // Nested command output must not reach our own stdout: when turtles runs
   // inside `moon test`, subprocess output interleaves with the test driver
   // protocol and corrupts result parsing. The log lives next to the
   // workspace so the copied tree stays pristine.
   let output = @process.redirect_to_file(root + "-moon-output.log")
   if timeout_command is Some(timeout_executable) {
-    // GNU `timeout` runs moon in a fresh process group and signals the
-    // GROUP on expiry — hard-killing only the moon pid orphans its
-    // moonc/test-exe children, which then burn CPU until reaped (observed
-    // in dogfood: orphaned test exes ran for hours). `with_timeout_opt`
-    // remains as a belt around `timeout` itself.
+    // GNU `timeout` runs the command in a fresh process group and signals the
+    // GROUP on expiry — hard-killing only the direct pid orphans its
+    // children, which then burn CPU until reaped (observed in dogfood:
+    // orphaned test exes ran for hours). `with_timeout_opt` remains as a belt
+    // around `timeout` itself.
     let secs = timeout_ms.to_double() / 1000.0
-    let wrapped = ["--verbose", "--signal=KILL", secs.to_string(), "moon"]
+    let wrapped = ["--verbose", "--signal=KILL", secs.to_string(), executable]
     for arg in command_args {
       wrapped.push(arg)
     }
@@ -167,10 +166,10 @@ async fn run_moon_command(
   }
   if turtles_is_darwin() {
     // Without coreutils, re-exec this binary as a small Darwin supervisor.
-    // It owns a process group around moon so cancelling the helper cannot
-    // leave Moon's compiler or test executables running in the background.
-    let executable = turtles_darwin_executable_path()
-    guard executable != "" else {
+    // It owns a process group around the child so cancelling the helper cannot
+    // leave compiler or test executables running in the background.
+    let self_bin = turtles_darwin_executable_path()
+    guard self_bin != "" else {
       fail(
         "could not resolve turtles executable path for Darwin timeout supervisor",
       )
@@ -179,14 +178,14 @@ async fn run_moon_command(
       turtles_darwin_supervisor_flag(),
       timeout_ms.to_string(),
       "--",
-      "moon",
+      executable,
     ]
     for arg in command_args {
       supervisor_args.push(arg)
     }
     let exit_code = @async.with_timeout_opt(timeout_ms + 5000, () => {
       @process.run(
-        executable,
+        self_bin,
         supervisor_args,
         cwd=root,
         extra_env~,
@@ -200,7 +199,7 @@ async fn run_moon_command(
   }
   let exit_code = @async.with_timeout_opt(timeout_ms, () => {
     @process.run(
-      "moon",
+      executable,
       command_args,
       cwd=root,
       extra_env~,
@@ -214,6 +213,26 @@ async fn run_moon_command(
     Some(0) => CommandSuccess
     Some(_) => CommandFailure
   }
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn run_moon_command(
+  root : String,
+  args : Array[String],
+  timeout_ms : Int32,
+  timeout_command : String?,
+  target~ : String? = None,
+  extra_env~ : Map[String, String] = Map([]),
+) -> CommandResult {
+  run_supervised_command(
+    root,
+    "moon",
+    moon_args(args, target),
+    timeout_ms,
+    timeout_command,
+    extra_env~,
+  )
 }
 
 ///|
@@ -323,13 +342,19 @@ fn StringBuilder::write_windows_escaped_arg(
 
 ///|
 #cfg(platform="windows")
-fn windows_moon_command_line(args : Array[String]) -> String {
+fn windows_command_line(executable : String, args : Array[String]) -> String {
   let command_line = StringBuilder()
-  command_line.write_windows_escaped_arg("moon.exe")
+  command_line.write_windows_escaped_arg(executable)
   for arg in args {
     command_line..write_char(' ').write_windows_escaped_arg(arg)
   }
   command_line.to_string()
+}
+
+///|
+#cfg(platform="windows")
+fn windows_moon_command_line(args : Array[String]) -> String {
+  windows_command_line("moon.exe", args)
 }
 
 ///|
@@ -419,27 +444,26 @@ async fn windows_cleanup_process(process : WindowsProcess) -> Unit {
 
 ///|
 #cfg(platform="windows")
-async fn run_moon_command(
+async fn run_supervised_command(
   root : String,
-  args : Array[String],
+  executable : String,
+  command_args : Array[String],
   timeout_ms : Int32,
   _timeout_command : String?,
-  target~ : String? = None,
   extra_env~ : Map[String, String] = Map([]),
 ) -> CommandResult {
-  let command_args = moon_args(args, target)
   let extra_env_pair = match extra_env.get(schemata_env_var) {
     Some(value) => "\{schemata_env_var}=\{value}"
     None => ""
   }
   let process = windows_spawn_scoped_process(
-    windows_moon_command_line(command_args),
+    windows_command_line(executable, command_args),
     root,
     root + "-moon-output.log",
     extra_env_pair,
   )
   if windows_process_is_null(process) {
-    fail(windows_error("starting moon.exe in a scoped Windows job"))
+    fail(windows_error("starting \{executable} in a scoped Windows job"))
   }
   let wait_result = @async.handle_cancellation(() => {
     @async.with_timeout_opt(timeout_ms, () => {
@@ -449,7 +473,7 @@ async fn run_moon_command(
     error => {
       let message = "\{error}"
       @async.protect_from_cancel() <| () => { windows_cleanup_process(process) }
-      fail("Windows moon.exe wait failed: \{message}")
+      fail("Windows \{executable} wait failed: \{message}")
     }
   }
   match wait_result {
@@ -466,7 +490,7 @@ async fn run_moon_command(
     Some(Some(exit_code)) => {
       let status = windows_process_close(process)
       if status < 0 {
-        fail(windows_error("closing the moon.exe process job"))
+        fail(windows_error("closing the \{executable} process job"))
       }
       if exit_code == 0 {
         CommandSuccess
@@ -475,6 +499,26 @@ async fn run_moon_command(
       }
     }
   }
+}
+
+///|
+#cfg(platform="windows")
+async fn run_moon_command(
+  root : String,
+  args : Array[String],
+  timeout_ms : Int32,
+  timeout_command : String?,
+  target~ : String? = None,
+  extra_env~ : Map[String, String] = Map([]),
+) -> CommandResult {
+  run_supervised_command(
+    root,
+    "moon.exe",
+    moon_args(args, target),
+    timeout_ms,
+    timeout_command,
+    extra_env~,
+  )
 }
 
 ///|

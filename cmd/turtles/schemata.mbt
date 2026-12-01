@@ -13,6 +13,11 @@ let schemata_env_var : String = "TURTLES_MUTANT_ID"
 let schemata_tag_prefix : String = "// turtles-mutant:"
 
 ///|
+fn hover_prune_enabled() -> Bool {
+  @env.get_env_var("TURTLES_NO_HOVER_PRUNE") != Some("1")
+}
+
+///|
 /// Extract the first ```moonbit ... ``` code signature line from a hover
 /// `contents` array returned by `moon ide hover --json`.
 fn hover_code_signature(contents : Array[Json]) -> String? {
@@ -38,9 +43,8 @@ fn hover_code_signature(contents : Array[Json]) -> String? {
 }
 
 ///|
-/// Return true only for core/builtin types that implement `Add` (`+`) without
-/// `Sub` (`-`) and are protected by MoonBit's orphan rule, so `+ -> -` is
-/// guaranteed to fail `moon check` as UNVIABLE in any external module.
+/// Only these reserved builtin type names identify the type from its hover
+/// spelling. A user-defined Array can have the same spelling as core Array.
 fn hover_add_without_sub(signature : String) -> Bool {
   if !signature.contains("(") {
     return false
@@ -49,9 +53,26 @@ fn hover_add_without_sub(signature : String) -> Bool {
     Some(pos) => signature[pos + 4:].to_owned().trim().to_owned()
     None => return false
   }
-  ret == "String" ||
-  ret == "Bytes" ||
-  (ret.has_prefix("Array[") && ret.has_suffix("]"))
+  ret == "String" || ret == "Bytes"
+}
+
+///|
+fn hover_signature_at(fields : Map[String, Json], loc : String) -> String? {
+  // The queried + occupies exactly one column. Ignore results from a
+  // neighboring identifier or a hover protocol with different coordinates.
+  guard loc.rev_find(":") is Some(column_sep) else { return None }
+  let path_and_line = loc[:column_sep].to_owned()
+  guard path_and_line.rev_find(":") is Some(line_sep) else { return None }
+  let line = path_and_line[line_sep + 1:].to_owned()
+  let column = @string.parse_int(loc[column_sep + 1:].to_owned()) catch {
+    _ => return None
+  }
+  guard json_field_string(fields, "range") ==
+    Some("\{line}:\{column}-\{line}:\{column + 1}") else {
+    return None
+  }
+  guard fields.get("contents") is Some(Array(contents)) else { return None }
+  hover_code_signature(contents)
 }
 
 ///|
@@ -71,13 +92,8 @@ fn parse_hover_signatures(
   match parsed {
     Object(fields) =>
       if locs.length() == 1 {
-        match fields.get("contents") {
-          Some(Array(contents)) =>
-            match hover_code_signature(contents) {
-              Some(sig) => out[locs[0]] = sig
-              None => ()
-            }
-          _ => ()
+        if hover_signature_at(fields, locs[0]) is Some(sig) {
+          out[locs[0]] = sig
         }
       }
     Array(items) =>
@@ -85,10 +101,8 @@ fn parse_hover_signatures(
         guard item is Object(entry) else { continue }
         guard entry.get("loc") is Some(String(loc)) else { continue }
         guard entry.get("result") is Some(Object(result)) else { continue }
-        guard result.get("contents") is Some(Array(contents)) else { continue }
-        match hover_code_signature(contents) {
-          Some(sig) => out[loc] = sig
-          None => ()
+        if hover_signature_at(result, loc) is Some(sig) {
+          out[loc] = sig
         }
       }
     _ => ()
@@ -98,7 +112,7 @@ fn parse_hover_signatures(
 
 ///|
 /// Query `moon ide hover --no-check --json` on the already-checked `baseline`
-/// workspace to statically classify `+ -> -` mutations on String/Bytes/Array as
+/// workspace to statically classify `+ -> -` mutations on String and Bytes as
 /// UNVIABLE before schemata packing. Best-effort: any unsupported target, old
 /// toolchain, timeout, or parse failure silently yields an empty map.
 async fn hover_prune_unviable(
@@ -110,7 +124,7 @@ async fn hover_prune_unviable(
   target~ : String? = None,
 ) -> Map[Int32, Bool] {
   let pruned : Map[Int32, Bool] = Map([])
-  if @env.get_env_var("TURTLES_NO_HOVER_PRUNE") == Some("1") {
+  if !hover_prune_enabled() {
     return pruned
   }
   // `moon ide hover` rejects `--target all`; skip conservatively.
@@ -202,9 +216,7 @@ struct SchemataEntry {
 enum RewriteNodeKind {
   BodyNode
   IfCondNode
-  InfixNode(String, Int32, Int32, Int32, Int32, Bool)
-  UnaryNode(String, Int32, Int32)
-  BoolConstNode(String)
+  ExprNode
 }
 
 ///|
@@ -256,71 +268,6 @@ fn expr_contains_is(expr : @syntax.Expr) -> Bool {
 }
 
 ///|
-struct ControlFlowDetector {
-  mut found : Bool
-}
-
-///|
-impl @syntax.IterVisitor for ControlFlowDetector with fn visit_Expr_Return(
-  self,
-  return_value~,
-  loc~,
-) {
-  ignore((return_value, loc))
-  self.found = true
-}
-
-///|
-impl @syntax.IterVisitor for ControlFlowDetector with fn visit_Expr_Break(
-  self,
-  arg~,
-  label~,
-  loc~,
-) {
-  ignore((arg, label, loc))
-  self.found = true
-}
-
-///|
-impl @syntax.IterVisitor for ControlFlowDetector with fn visit_Expr_Continue(
-  self,
-  args~,
-  label~,
-  loc~,
-) {
-  ignore((args, label, loc))
-  self.found = true
-}
-
-///|
-impl @syntax.IterVisitor for ControlFlowDetector with fn visit_Expr_Raise(
-  self,
-  err_value~,
-  loc~,
-) {
-  ignore((err_value, loc))
-  self.found = true
-}
-
-///|
-impl @syntax.IterVisitor for ControlFlowDetector with fn visit_Expr_Function(
-  _self,
-  func~,
-  loc~,
-) {
-  // Control flow inside a nested closure belongs to that closure, not the
-  // enclosing short-circuit RHS.
-  ignore((func, loc))
-}
-
-///|
-fn expr_has_control_flow(expr : @syntax.Expr) -> Bool {
-  let detector = ControlFlowDetector::{ found: false, }
-  @syntax.IterVisitor::visit_Expr(detector, expr)
-  detector.found
-}
-
-///|
 fn span_key(start : Int32, end : Int32) -> String {
   "\{start}:\{end}"
 }
@@ -333,6 +280,7 @@ struct SchemataCollectVisitor {
   nodes : Array[RewriteNode]
   fallback_ids : Map[Int32, Bool]
   mut inside_const : Bool
+  mut inside_infix : Bool
 }
 
 ///|
@@ -516,6 +464,7 @@ impl @syntax.IterVisitor for SchemataCollectVisitor with fn visit_Expr_Infix(
   rhs~,
   loc~,
 ) {
+  let inside_infix = self.inside_infix
   match op.name {
     @syntax.LongIdent::Ident(name~) => {
       let (op_start, op_end) = self.loc_byte_span(op.loc)
@@ -523,32 +472,24 @@ impl @syntax.IterVisitor for SchemataCollectVisitor with fn visit_Expr_Infix(
         m.group != Body && m.group != Condition
       })
       if !muts.is_empty() {
-        if self.inside_const {
+        let logical = name == "&&" || name == "||"
+        // Changing && to || (or vice versa) can re-associate with an enclosing
+        // infix. A match at this node would fence off that part of the source.
+        let unsafe_context = logical &&
+          (inside_infix || expr_contains_is(lhs) || expr_contains_is(rhs))
+        if self.inside_const || unsafe_context {
           for entry in muts {
             self.fallback_ids[entry.mutant_id] = true
           }
         } else {
-          let (node_start, node_end) = self.loc_byte_span(loc)
-          let (lhs_start, lhs_end) = self.loc_byte_span(lhs.loc())
-          let (rhs_start, rhs_end) = self.loc_byte_span(rhs.loc())
-          let rhs_cf = if name == "&&" || name == "||" {
-            expr_has_control_flow(rhs)
-          } else {
-            false
-          }
-          self.nodes.push({
-            kind: InfixNode(
-              name, lhs_start, lhs_end, rhs_start, rhs_end, rhs_cf,
-            ),
-            start: node_start,
-            end: node_end,
-            muts,
-          })
+          let (start, end) = self.loc_byte_span(loc)
+          self.nodes.push({ kind: ExprNode, start, end, muts, })
         }
       }
     }
     _ => ()
   }
+  self.inside_infix = true
   @syntax.IterVisitor::visit_Expr_Infix(
     @syntax.IterVisitor::base(self),
     op~,
@@ -556,6 +497,7 @@ impl @syntax.IterVisitor for SchemataCollectVisitor with fn visit_Expr_Infix(
     rhs~,
     loc~,
   )
+  self.inside_infix = inside_infix
 }
 
 ///|
@@ -579,14 +521,8 @@ impl @syntax.IterVisitor for SchemataCollectVisitor with fn visit_Expr_Unary(
             self.fallback_ids[entry.mutant_id] = true
           }
         } else {
-          let (node_start, node_end) = self.loc_byte_span(loc)
-          let (arg_start, arg_end) = self.loc_byte_span(expr.loc())
-          self.nodes.push({
-            kind: UnaryNode(name, arg_start, arg_end),
-            start: node_start,
-            end: node_end,
-            muts,
-          })
+          let (start, end) = self.loc_byte_span(loc)
+          self.nodes.push({ kind: ExprNode, start, end, muts, })
         }
       }
     }
@@ -607,7 +543,7 @@ impl @syntax.IterVisitor for SchemataCollectVisitor with fn visit_Expr_Constant(
   loc~,
 ) {
   match c {
-    @syntax.Constant::Bool(value) => {
+    @syntax.Constant::Bool(_) => {
       let (start, end) = self.loc_byte_span(loc)
       let muts = self.take_matching(start, end, m => m.group == Literal)
       if !muts.is_empty() {
@@ -616,8 +552,7 @@ impl @syntax.IterVisitor for SchemataCollectVisitor with fn visit_Expr_Constant(
             self.fallback_ids[entry.mutant_id] = true
           }
         } else {
-          let original = if value { "true" } else { "false" }
-          self.nodes.push({ kind: BoolConstNode(original), start, end, muts, })
+          self.nodes.push({ kind: ExprNode, start, end, muts, })
         }
       }
     }
@@ -654,7 +589,6 @@ struct SchemataEmitter {
   children : Array[Array[Int32]]
   out : StringBuilder
   mut line : Int32
-  mut temp_counter : Int32
   included_ids : Map[Int32, Bool]
   fallback_ids : Map[Int32, Bool]
   line_to_id : Map[Int32, Int32]
@@ -685,16 +619,6 @@ fn SchemataEmitter::write_slice(
 }
 
 ///|
-fn SchemataEmitter::next_temp(
-  self : SchemataEmitter,
-  prefix : String,
-) -> String {
-  let id = self.temp_counter
-  self.temp_counter = id + 1
-  "\{prefix}\{id}"
-}
-
-///|
 fn SchemataEmitter::emit_span(
   self : SchemataEmitter,
   start : Int32,
@@ -719,209 +643,38 @@ fn SchemataEmitter::emit_span(
 }
 
 ///|
-fn SchemataEmitter::render_subspan(
-  self : SchemataEmitter,
-  start : Int32,
-  end : Int32,
-  child_indices : Array[Int32],
-) -> (String, Map[Int32, Int32]) {
-  // Render a sub-expression into a temporary buffer, tracking relative line
-  // numbers so callers can shift them onto the exact output line when written.
-  let sub = SchemataEmitter::{
-    bytes: self.bytes,
-    active_fn: self.active_fn,
-    nodes: self.nodes,
-    children: self.children,
-    out: StringBuilder(),
-    line: 0,
-    temp_counter: self.temp_counter,
-    included_ids: self.included_ids,
-    fallback_ids: self.fallback_ids,
-    line_to_id: Map([]),
-  }
-  sub.emit_span(start, end, child_indices)
-  self.temp_counter = sub.temp_counter
-  (sub.out.to_string(), sub.line_to_id)
-}
-
-///|
-fn SchemataEmitter::write_rendered(
-  self : SchemataEmitter,
-  rendered : (String, Map[Int32, Int32]),
-) -> Unit {
-  let base_line = self.line
-  for entry in rendered.1 {
-    self.line_to_id[base_line + entry.0] = entry.1
-  }
-  self.write(rendered.0)
-}
-
-///|
-fn SchemataEmitter::emit_arm_prefix(
-  self : SchemataEmitter,
-  mutant_id : Int32,
-) -> Unit {
-  self.included_ids[mutant_id] = true
-  self.line_to_id[self.line] = mutant_id
-  self.write("  \{mutant_id} => ")
-}
-
-///|
-fn SchemataEmitter::emit_arm_suffix(
-  self : SchemataEmitter,
-  mutant_id : Int32,
-) -> Unit {
-  self.write(" \{schemata_tag_prefix}\{mutant_id}\n")
-}
-
-///|
 fn SchemataEmitter::emit_node(self : SchemataEmitter, idx : Int32) -> Unit {
   let node = self.nodes[idx]
-  let kids = self.children[idx]
-  match node.kind {
-    BodyNode => {
-      self.write("match \{self.active_fn}() {\n")
-      for entry in node.muts {
-        self.emit_arm_prefix(entry.mutant_id)
-        self.write(entry.mutation.replacement)
-        self.emit_arm_suffix(entry.mutant_id)
-      }
-      self.write("  _ => {\n")
-      self.emit_span(node.start, node.end, kids)
-      self.write("\n  }\n}")
+  let expression = !(node.kind is BodyNode)
+  if expression {
+    self.write("(")
+  }
+  self.write("match \{self.active_fn}() {\n")
+  for entry in node.muts {
+    let mutation = entry.mutation
+    if mutation.start < node.start || mutation.end > node.end {
+      self.fallback_ids[entry.mutant_id] = true
+      continue
     }
-    IfCondNode => {
-      self.write("(match \{self.active_fn}() {\n")
-      for entry in node.muts {
-        self.emit_arm_prefix(entry.mutant_id)
-        self.write(entry.mutation.replacement)
-        self.emit_arm_suffix(entry.mutant_id)
-      }
-      self.write("  _ => (")
-      self.emit_span(node.start, node.end, kids)
-      self.write(")\n})")
-    }
-    BoolConstNode(original) => {
-      self.write("(match \{self.active_fn}() {\n")
-      for entry in node.muts {
-        self.emit_arm_prefix(entry.mutant_id)
-        self.write(entry.mutation.replacement)
-        self.emit_arm_suffix(entry.mutant_id)
-      }
-      self.write("  _ => \{original}\n})")
-    }
-    UnaryNode(op, arg_start, arg_end) => {
-      let arg_kids = kids.filter(k => {
-        let c = self.nodes[k]
-        c.start >= arg_start && c.end <= arg_end
-      })
-      let rendered_arg = self.render_subspan(arg_start, arg_end, arg_kids)
-      if arg_kids.is_empty() {
-        self.write("(match \{self.active_fn}() {\n")
-        for entry in node.muts {
-          self.emit_arm_prefix(entry.mutant_id)
-          self.write("\{entry.mutation.replacement}(")
-          self.write(rendered_arg.0)
-          self.write(")")
-          self.emit_arm_suffix(entry.mutant_id)
-        }
-        self.write("  _ => \{op}(")
-        self.write_rendered(rendered_arg)
-        self.write(")\n})")
-      } else {
-        let tmp = self.next_temp("__turtles_u_")
-        self.write("({\n  let \{tmp} = (")
-        self.write_rendered(rendered_arg)
-        self.write(")\n  match \{self.active_fn}() {\n")
-        for entry in node.muts {
-          self.emit_arm_prefix(entry.mutant_id)
-          self.write("\{entry.mutation.replacement}(\{tmp})")
-          self.emit_arm_suffix(entry.mutant_id)
-        }
-        self.write("  _ => \{op}(\{tmp})\n  }\n})")
-      }
-    }
-    InfixNode(op, lhs_start, lhs_end, rhs_start, rhs_end, rhs_has_cf) => {
-      let lhs_kids = kids.filter(k => {
-        let c = self.nodes[k]
-        c.start >= lhs_start && c.end <= lhs_end
-      })
-      let rhs_kids = kids.filter(k => {
-        let c = self.nodes[k]
-        c.start >= rhs_start && c.end <= rhs_end
-      })
-      let short_circuit = op == "&&" || op == "||"
-      if short_circuit && !rhs_kids.is_empty() && rhs_has_cf {
-        // Cannot wrap a control-flow RHS in a closure without altering return/break;
-        // defer this operator mutation to the single-mutant fallback while keeping
-        // any nested child mutations in schemata.
-        for entry in node.muts {
-          self.fallback_ids[entry.mutant_id] = true
-        }
-        self.write("(")
-        self.emit_span(lhs_start, lhs_end, lhs_kids)
-        self.write(") \{op} (")
-        self.emit_span(rhs_start, rhs_end, rhs_kids)
-        self.write(")")
-        return
-      }
-      let rendered_lhs = self.render_subspan(lhs_start, lhs_end, lhs_kids)
-      let rendered_rhs = self.render_subspan(rhs_start, rhs_end, rhs_kids)
-      let bind_lhs = !lhs_kids.is_empty()
-      let bind_rhs = !rhs_kids.is_empty()
-      if !bind_lhs && !bind_rhs {
-        self.write("(match \{self.active_fn}() {\n")
-        for entry in node.muts {
-          self.emit_arm_prefix(entry.mutant_id)
-          self.write("(")
-          self.write(rendered_lhs.0)
-          self.write(") \{entry.mutation.replacement} (")
-          self.write(rendered_rhs.0)
-          self.write(")")
-          self.emit_arm_suffix(entry.mutant_id)
-        }
-        self.write("  _ => (")
-        self.write_rendered(rendered_lhs)
-        self.write(") \{op} (")
-        self.write_rendered(rendered_rhs)
-        self.write(")\n})")
-      } else {
-        self.write("({\n")
-        let lhs_ref = if bind_lhs {
-          let tmp = self.next_temp("__turtles_l_")
-          self.write("  let \{tmp} = (")
-          self.write_rendered(rendered_lhs)
-          self.write(")\n")
-          tmp
-        } else {
-          "(\{rendered_lhs.0})"
-        }
-        let rhs_ref = if bind_rhs {
-          let tmp = self.next_temp("__turtles_r_")
-          if short_circuit {
-            self.write("  let \{tmp} = () => (")
-            self.write_rendered(rendered_rhs)
-            self.write(")\n")
-            "\{tmp}()"
-          } else {
-            self.write("  let \{tmp} = (")
-            self.write_rendered(rendered_rhs)
-            self.write(")\n")
-            tmp
-          }
-        } else {
-          "(\{rendered_rhs.0})"
-        }
-        self.write("  match \{self.active_fn}() {\n")
-        for entry in node.muts {
-          self.emit_arm_prefix(entry.mutant_id)
-          self.write("\{lhs_ref} \{entry.mutation.replacement} \{rhs_ref}")
-          self.emit_arm_suffix(entry.mutant_id)
-        }
-        self.write("  _ => \{lhs_ref} \{op} \{rhs_ref}\n  }\n})")
-      }
+    // Only one ID is active. Its arm needs the exact source edit, with no
+    // instrumentation of nested sites. Keeping the operands inline leaves
+    // precedence, short-circuiting and evaluation order to the compiler.
+    self.included_ids[entry.mutant_id] = true
+    let first_line = self.line
+    self.write("  \{entry.mutant_id} => (")
+    self.write_slice(node.start, mutation.start)
+    self.write(mutation.replacement)
+    self.write_slice(mutation.end, node.end)
+    self.write(") \{schemata_tag_prefix}\{entry.mutant_id}\n")
+    for line in first_line..<self.line {
+      self.line_to_id[line] = entry.mutant_id
     }
   }
+  // A bare identifier in braces can be parsed as a record pun in MoonBit.
+  // Only a function body needs the block form for a sequence of statements.
+  self.write(if expression { "  _ => (\n" } else { "  _ => {\n" })
+  self.emit_span(node.start, node.end, self.children[idx])
+  self.write(if expression { "\n  )\n})" } else { "\n  }\n}" })
 }
 
 ///|
@@ -972,6 +725,7 @@ fn rewrite_file_schemata(
     nodes: [],
     fallback_ids,
     inside_const: false,
+    inside_infix: false,
   }
   impls.each(impl_ => @syntax.IterVisitor::visit_Impl(collector, impl_))
   for entry in entries {
@@ -1016,7 +770,6 @@ fn rewrite_file_schemata(
     children,
     out: StringBuilder(),
     line: 1,
-    temp_counter: 0,
     included_ids: Map([]),
     fallback_ids: collector.fallback_ids,
     line_to_id: Map([]),
@@ -1436,6 +1189,8 @@ struct SchemataPlan {
   schemata_ref : String
   /// Optional pre-warmed worker-0 workspace that already ran the ID=0 sanity check.
   warm_worker : String?
+  /// Optional ID=0-verified direct test binary plan (bypasses `moon test` startup).
+  direct_plan : DirectTestPlan?
 }
 
 ///|
@@ -1591,7 +1346,13 @@ async fn prepare_schemata(
     }
   }
   if all_unreused.is_empty() {
-    return { ready: [], fallback_indices: [], schemata_ref, warm_worker: None, }
+    return {
+      ready: [],
+      fallback_indices: [],
+      schemata_ref,
+      warm_worker: None,
+      direct_plan: None,
+    }
   }
   @fs.mkdir(schemata_ref, recursive=true)
   copy_tree(reference, reference, schemata_ref)
@@ -1747,6 +1508,7 @@ async fn prepare_schemata(
       fallback_indices: all_unreused,
       schemata_ref,
       warm_worker: None,
+      direct_plan: None,
     }
   }
   // Collect verified schemata entries in original discovery order.
@@ -1770,21 +1532,24 @@ async fn prepare_schemata(
       fallback_indices: all_unreused,
       schemata_ref,
       warm_worker: None,
+      direct_plan: None,
     }
   }
-  // Sanity test ID=0 in worker-0: confirms zero behavior drift under schemata
-  // AND pre-builds worker-0's `_build` test binary so mutant #1 starts warm.
+  // Sanity test ID=0 in worker-0 with `-v`: confirms zero behavior drift under
+  // schemata, pre-builds worker-0's `_build` test binaries, and lets us capture
+  // & verify a direct binary test plan.
   let warm_worker = path_join(temp, "schemata-worker-0")
   @fs.mkdir(warm_worker, recursive=true)
   copy_tree(schemata_ref, schemata_ref, warm_worker)
   let warm_manifest = snapshot_workspace(warm_worker)
   let sanity = run_moon_command(
     warm_worker,
-    mutant_test_args(None),
+    ["test", "-v", "--test-failure-json"],
     test_timeout_ms * 2,
     timeout_command,
     target~,
   )
+  let verbose_log = read_moon_output(warm_worker).unwrap_or("")
   sweep_workspace(warm_worker, schemata_ref, warm_manifest) catch {
     _ => {
       force_rmdir(warm_worker) catch {
@@ -1795,6 +1560,7 @@ async fn prepare_schemata(
         fallback_indices: all_unreused,
         schemata_ref,
         warm_worker: None,
+        direct_plan: None,
       }
     }
   }
@@ -1810,10 +1576,27 @@ async fn prepare_schemata(
       fallback_indices: all_unreused,
       schemata_ref,
       warm_worker: None,
+      direct_plan: None,
     }
   }
+  let direct_plan = build_and_verify_direct_plan(
+    warm_worker, schemata_ref, warm_manifest, verbose_log, test_timeout_ms, timeout_command,
+  )
+  match direct_plan {
+    Some(dp) =>
+      println(
+        "Direct runner: \{dp.commands.length()} test command(s) verified (\{dp.expected_total} tests)",
+      )
+    None => ()
+  }
   ignore(id_to_index)
-  { ready, fallback_indices, schemata_ref, warm_worker: Some(warm_worker), }
+  {
+    ready,
+    fallback_indices,
+    schemata_ref,
+    warm_worker: Some(warm_worker),
+    direct_plan,
+  }
 }
 
 ///|
@@ -1860,6 +1643,15 @@ async fn run_schemata_pool(
           dir
         }
         let manifest = Ref(snapshot_workspace(workspace))
+        let reset = () => {
+          sweep_workspace(workspace, schemata_plan.schemata_ref, manifest.val) catch {
+            _ =>
+              manifest.val = rebuild_workspace(
+                workspace,
+                schemata_plan.schemata_ref,
+              )
+          }
+        }
         while true {
           let pos = next_pos.val
           if pos >= ready.length() {
@@ -1871,7 +1663,6 @@ async fn run_schemata_pool(
             Some(p) => p.test_packages_for(entry.mutation)
             None => None
           }
-          let args = mutant_test_args(packages)
           let extra_env : Map[String, String] = {
             "TURTLES_MUTANT_ID": entry.mutant_id.to_string(),
           }
@@ -1887,27 +1678,46 @@ async fn run_schemata_pool(
               },
             )
           })
-          let cmd_result = run_moon_command(
-            workspace,
-            args,
-            test_timeout_ms,
-            timeout_command,
-            target~,
-            extra_env~,
-          )
-          let (outcome, kills) = match cmd_result {
-            CommandSuccess => (Survived, None)
-            CommandFailure => (Killed, last_test_failures(workspace))
-            CommandTimeout => (Timeout, None)
+          let direct = match schemata_plan.direct_plan {
+            Some(direct_plan) =>
+              Some(
+                run_direct_test_plan(
+                  workspace,
+                  direct_plan,
+                  packages,
+                  test_timeout_ms,
+                  timeout_command,
+                  extra_env~,
+                ),
+              )
+            None => None
+          }
+          let (outcome, kills) = match direct {
+            Some((outcome, kills, _)) if outcome != Timeout => (outcome, kills)
+            _ => {
+              if direct is Some(_) {
+                // The direct runner invokes test executables in sequence.
+                // Recheck its timeout with Moon's own parallel test runner.
+                reset()
+              }
+              let args = mutant_test_args(packages)
+              let cmd_result = run_moon_command(
+                workspace,
+                args,
+                test_timeout_ms,
+                timeout_command,
+                target~,
+                extra_env~,
+              )
+              match cmd_result {
+                CommandSuccess => (Survived, None)
+                CommandFailure => (Killed, last_test_failures(workspace))
+                CommandTimeout => (Timeout, None)
+              }
+            }
           }
           let duration_ms = @async.now() - started
-          sweep_workspace(workspace, schemata_plan.schemata_ref, manifest.val) catch {
-            _ =>
-              manifest.val = rebuild_workspace(
-                workspace,
-                schemata_plan.schemata_ref,
-              )
-          }
+          reset()
           // An unattributed crash (non-zero exit without `--test-failure-json`
           // records) can result from stack overflow when schemata inhibits tail
           // call optimization on a recursive function. Re-verify in the
@@ -1939,12 +1749,22 @@ async fn run_schemata_pool(
             "[\{completed.val}/\{total}] \{outcome_name(result.outcome)} \{describe_mutation(entry.mutation)}\{describe_kills(result)}",
           )
         }
-        force_rmdir(workspace) catch {
-          _ => ()
+        if w > 0 || schemata_plan.direct_plan is None {
+          force_rmdir(workspace) catch {
+            _ => ()
+          }
         }
       })
     }
   })
+  // Keep worker-0's `_build` alive until every worker finishes when running
+  // shared read-only binaries via `direct_plan`.
+  if schemata_plan.direct_plan is Some(_) {
+    match schemata_plan.warm_worker {
+      Some(dir) => force_rmdir(dir) catch { _ => () }
+      None => ()
+    }
+  }
   retry_indices.sort()
   retry_indices
 }

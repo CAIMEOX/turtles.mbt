@@ -315,6 +315,7 @@ struct JsonSelection {
 struct JsonReport {
   schema : Int32
   execution : String
+  mutation_engine : String
   run_id : String
   diagnostics : Json
   selection : JsonSelection

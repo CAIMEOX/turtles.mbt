@@ -57,10 +57,11 @@ async fn iterate_reuse(
   moon_version : String?,
   target : String?,
   pbt_amplify : Int32?,
+  mutation_engine : String,
 ) -> Array[MutationResult?] {
   let reuse : Array[MutationResult?] = Array::make(mutations.length(), None)
   let report_path = path_join(output_dir, "report.json")
-  match load_prior_report(report_path) {
+  match load_prior_report(report_path, mutation_engine~) {
     Some(prior) =>
       if !fingerprints_match(prior.files, files) {
         println(
@@ -306,6 +307,7 @@ async fn execute_with_config(config : Config) -> Int32 {
   }
 
   let files = fingerprint_files(root)
+  let mutation_engine = configured_mutation_engine(config.schemata)
   let (output_dir, default_dir) = match config.output_dir {
     Some(dir) => (dir, false)
     None => (path_join(root, ".turtles"), true)
@@ -318,6 +320,7 @@ async fn execute_with_config(config : Config) -> Int32 {
       moon_version,
       config.target,
       config.pbt_amplify,
+      mutation_engine,
     )
   } else {
     if config.iterate && config.affected {
@@ -441,6 +444,7 @@ async fn execute_with_config(config : Config) -> Int32 {
     discovered=Some(discovered_mutations.length()),
     diff_excluded~,
     diff_metadata~,
+    mutation_engine~,
   )
   write_output_dir(
     output_dir,

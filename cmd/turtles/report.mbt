@@ -172,6 +172,7 @@ fn build_report(
   discovered~ : Int32? = None,
   diff_excluded~ : Int32 = 0,
   diff_metadata~ : JsonDiffSelection? = None,
+  mutation_engine~ : String = "per-mutant",
 ) -> JsonReport {
   let mutants : Array[JsonMutation] = []
   let mut reused = 0
@@ -190,6 +191,7 @@ fn build_report(
   {
     schema: 4,
     execution: "completed",
+    mutation_engine,
     run_id,
     diagnostics: Json::null(),
     selection: {
